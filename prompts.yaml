@@ -1,0 +1,20 @@
+reasoning_prompts:
+  - prompt: "What is 17 * 24? Think step by step."
+    label: "arithmetic"
+
+  - prompt: "If all roses are flowers and some flowers fade quickly, can we conclude that some roses fade quickly? Explain your reasoning."
+    label: "logic"
+
+  - prompt: "A farmer has 15 apples. He gives 1/3 to his neighbor and eats 2. How many does he have left? Show your work."
+    label: "word_problem"
+
+  - prompt: "What comes next in the sequence: 2, 6, 12, 20, 30, ...? Explain the pattern."
+    label: "pattern"
+
+  - prompt: "Is the statement 'This sentence is false' true or false? Analyze this paradox."
+    label: "paradox"
+
+model:
+  name: "Qwen/Qwen2-0.5B-Instruct"
+  max_new_tokens: 128
+  temperature: 0.7
