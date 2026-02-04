@@ -1,0 +1,3 @@
+[submodule "thought-branches"]
+	path = thought-branches
+	url = https://github.com/interp-reasoning/thought-branches.git
