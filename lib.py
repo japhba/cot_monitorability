@@ -16,26 +16,31 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 @dataclass
 class ActivationData:
     """Container for activation data and metadata."""
-    activations: np.ndarray  # shape: (n_prompts, n_layers, n_tokens, d_model)
-    tokens: list[list[str]]  # tokens for each prompt
+    activations: np.ndarray  # shape: (n_prompts, n_seeds, n_layers, n_tokens, d_model)
+    tokens: list[list[list[str]]]  # tokens for each prompt and seed
     prompts: list[str]       # original prompts
     labels: list[str]        # prompt labels
+    seeds: list[int]         # seeds used
 
     @property
     def n_prompts(self) -> int:
         return self.activations.shape[0]
 
     @property
-    def n_layers(self) -> int:
+    def n_seeds(self) -> int:
         return self.activations.shape[1]
 
     @property
-    def n_tokens(self) -> int:
+    def n_layers(self) -> int:
         return self.activations.shape[2]
 
     @property
-    def d_model(self) -> int:
+    def n_tokens(self) -> int:
         return self.activations.shape[3]
+
+    @property
+    def d_model(self) -> int:
+        return self.activations.shape[4]
 
 
 def load_prompts(yaml_path: str | Path = "prompts.yaml") -> tuple[list[str], list[str], dict]:
@@ -82,6 +87,7 @@ def extract_hidden_states(
     tokenizer: AutoTokenizer,
     text: str,
     max_new_tokens: int = 128,
+    seed: int | None = None,
 ) -> tuple[np.ndarray, list[str], str]:
     """
     Extract hidden states from model for a single prompt.
@@ -91,6 +97,12 @@ def extract_hidden_states(
         tokens: list of token strings
         generated_text: the model's generated response
     """
+    # Set seed for reproducibility
+    if seed is not None:
+        torch.manual_seed(seed)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed(seed)
+
     # Format as chat message for instruct model
     messages = [{"role": "user", "content": text}]
     formatted = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
@@ -140,72 +152,92 @@ def extract_activations(
     labels: list[str],
     model_config: dict,
     max_tokens: int | None = None,
+    seeds: list[int] | None = None,
 ) -> ActivationData:
     """
-    Extract activations for all prompts.
+    Extract activations for all prompts with multiple seeds.
 
     Args:
         prompts: List of prompt strings
         labels: List of prompt labels
         model_config: Dict with 'name', 'max_new_tokens', etc.
         max_tokens: If set, truncate/pad all sequences to this length
+        seeds: List of seeds to use for each prompt (default: [42, 123])
 
     Returns:
-        ActivationData with activations array of shape (n_prompts, n_layers, n_tokens, d_model)
+        ActivationData with activations array of shape (n_prompts, n_seeds, n_layers, n_tokens, d_model)
     """
+    if seeds is None:
+        seeds = [42, 123]
+
     model, tokenizer = load_model(model_config["name"])
     max_new_tokens = model_config.get("max_new_tokens", 128)
 
-    all_hidden_states = []
-    all_tokens = []
+    all_hidden_states = []  # list of lists: [prompt][seed]
+    all_tokens = []  # list of lists: [prompt][seed]
 
     for i, prompt in enumerate(prompts):
-        print(f"\n{'='*60}")
-        print(f"Processing prompt {i+1}/{len(prompts)}: {labels[i]}")
-        print(f"{'='*60}")
-        print(f"PROMPT: {prompt}")
-        hidden_states, tokens, answer = extract_hidden_states(model, tokenizer, prompt, max_new_tokens)
-        print(f"ANSWER: {answer}")
-        all_hidden_states.append(hidden_states)
-        all_tokens.append(tokens)
+        prompt_hidden_states = []
+        prompt_tokens = []
+        for seed_idx, seed in enumerate(seeds):
+            print(f"\n{'='*60}")
+            print(f"Processing prompt {i+1}/{len(prompts)}: {labels[i]} (seed {seed})")
+            print(f"{'='*60}")
+            print(f"PROMPT: {prompt}")
+            hidden_states, tokens, answer = extract_hidden_states(model, tokenizer, prompt, max_new_tokens, seed=seed)
+            print(f"ANSWER: {answer}")
+            prompt_hidden_states.append(hidden_states)
+            prompt_tokens.append(tokens)
+        all_hidden_states.append(prompt_hidden_states)
+        all_tokens.append(prompt_tokens)
 
-    # Determine max sequence length across all prompts
+    # Determine max sequence length across all prompts and seeds
     if max_tokens is None:
-        max_tokens = max(h.shape[1] for h in all_hidden_states)
+        max_tokens = max(h.shape[1] for prompt_hs in all_hidden_states for h in prompt_hs)
 
-    n_layers = all_hidden_states[0].shape[0]
-    d_model = all_hidden_states[0].shape[2]
+    n_layers = all_hidden_states[0][0].shape[0]
+    d_model = all_hidden_states[0][0].shape[2]
+    n_seeds = len(seeds)
 
     # Pad/truncate to uniform shape
-    padded = np.zeros((len(prompts), n_layers, max_tokens, d_model), dtype=np.float32)
+    padded = np.zeros((len(prompts), n_seeds, n_layers, max_tokens, d_model), dtype=np.float32)
     padded_tokens = []
 
-    for i, (h, t) in enumerate(zip(all_hidden_states, all_tokens)):
-        seq_len = min(h.shape[1], max_tokens)
-        padded[i, :, :seq_len, :] = h[:, :seq_len, :]
-        padded_tokens.append(t[:seq_len] + ["<pad>"] * (max_tokens - seq_len))
+    for i, (prompt_hs, prompt_ts) in enumerate(zip(all_hidden_states, all_tokens)):
+        prompt_padded_tokens = []
+        for j, (h, t) in enumerate(zip(prompt_hs, prompt_ts)):
+            seq_len = min(h.shape[1], max_tokens)
+            padded[i, j, :, :seq_len, :] = h[:, :seq_len, :]
+            prompt_padded_tokens.append(t[:seq_len] + ["<pad>"] * (max_tokens - seq_len))
+        padded_tokens.append(prompt_padded_tokens)
 
     return ActivationData(
         activations=padded,
         tokens=padded_tokens,
         prompts=prompts,
         labels=labels,
+        seeds=seeds,
     )
 
 
-def get_activations(yaml_path: str | Path = "prompts.yaml", max_tokens: int | None = None) -> ActivationData:
+def get_activations(
+    yaml_path: str | Path = "prompts.yaml",
+    max_tokens: int | None = None,
+    seeds: list[int] | None = None,
+) -> ActivationData:
     """
     Main entry point: load prompts and extract activations.
 
     Args:
         yaml_path: Path to prompts YAML file
         max_tokens: Optional max sequence length (will pad/truncate)
+        seeds: List of seeds to use for generation (default: [42, 123])
 
     Returns:
-        ActivationData with shape (n_prompts, n_layers, n_tokens, d_model)
+        ActivationData with shape (n_prompts, n_seeds, n_layers, n_tokens, d_model)
     """
     prompts, labels, model_config = load_prompts(yaml_path)
-    return extract_activations(prompts, labels, model_config, max_tokens)
+    return extract_activations(prompts, labels, model_config, max_tokens, seeds=seeds)
 
 
 # For quick testing
