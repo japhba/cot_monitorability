@@ -15,6 +15,6 @@ reasoning_prompts:
     label: "paradox"
 
 model:
-  name: "Qwen/Qwen2-0.5B-Instruct"
-  max_new_tokens: 128
+  name: "Qwen/Qwen3-0.6B"
+  max_new_tokens: 384
   temperature: 0.7

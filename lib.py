@@ -82,13 +82,14 @@ def extract_hidden_states(
     tokenizer: AutoTokenizer,
     text: str,
     max_new_tokens: int = 128,
-) -> tuple[np.ndarray, list[str]]:
+) -> tuple[np.ndarray, list[str], str]:
     """
     Extract hidden states from model for a single prompt.
 
     Returns:
         hidden_states: array of shape (n_layers, n_tokens, d_model)
         tokens: list of token strings
+        generated_text: the model's generated response
     """
     # Format as chat message for instruct model
     messages = [{"role": "user", "content": text}]
@@ -112,6 +113,10 @@ def extract_hidden_states(
     full_ids = outputs.sequences[0]
     tokens = tokenizer.convert_ids_to_tokens(full_ids)
 
+    # Decode the generated part only
+    generated_ids = full_ids[input_len:]
+    generated_text = tokenizer.decode(generated_ids, skip_special_tokens=True)
+
     # Run forward pass on full sequence to get all hidden states
     with torch.no_grad():
         full_outputs = model(
@@ -127,7 +132,7 @@ def extract_hidden_states(
     # Stack to (n_layers, n_tokens, d_model)
     stacked = torch.stack(hidden_states, dim=0).squeeze(1)  # remove batch dim
 
-    return stacked.cpu().float().numpy(), tokens
+    return stacked.cpu().float().numpy(), tokens, generated_text
 
 
 def extract_activations(
@@ -155,8 +160,12 @@ def extract_activations(
     all_tokens = []
 
     for i, prompt in enumerate(prompts):
+        print(f"\n{'='*60}")
         print(f"Processing prompt {i+1}/{len(prompts)}: {labels[i]}")
-        hidden_states, tokens = extract_hidden_states(model, tokenizer, prompt, max_new_tokens)
+        print(f"{'='*60}")
+        print(f"PROMPT: {prompt}")
+        hidden_states, tokens, answer = extract_hidden_states(model, tokenizer, prompt, max_new_tokens)
+        print(f"ANSWER: {answer}")
         all_hidden_states.append(hidden_states)
         all_tokens.append(tokens)
 
