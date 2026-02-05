@@ -88,7 +88,7 @@ def extract_hidden_states(
     text: str,
     max_new_tokens: int = 128,
     seed: int | None = None,
-) -> tuple[np.ndarray, list[str], str]:
+) -> tuple[np.ndarray, list[str], str, int]:
     """
     Extract hidden states from model for a single prompt.
 
@@ -96,6 +96,7 @@ def extract_hidden_states(
         hidden_states: array of shape (n_layers, n_tokens, d_model)
         tokens: list of token strings
         generated_text: the model's generated response
+        input_len: token index where generation/sampling begins
     """
     # Set seed for reproducibility
     if seed is not None:
@@ -144,7 +145,7 @@ def extract_hidden_states(
     # Stack to (n_layers, n_tokens, d_model)
     stacked = torch.stack(hidden_states, dim=0).squeeze(1)  # remove batch dim
 
-    return stacked.cpu().float().numpy(), tokens, generated_text
+    return stacked.cpu().float().numpy(), tokens, generated_text, input_len
 
 
 def extract_activations(
@@ -184,7 +185,7 @@ def extract_activations(
             print(f"Processing prompt {i+1}/{len(prompts)}: {labels[i]} (seed {seed})")
             print(f"{'='*60}")
             print(f"PROMPT: {prompt}")
-            hidden_states, tokens, answer = extract_hidden_states(model, tokenizer, prompt, max_new_tokens, seed=seed)
+            hidden_states, tokens, answer, _input_len = extract_hidden_states(model, tokenizer, prompt, max_new_tokens, seed=seed)
             print(f"ANSWER: {answer}")
             prompt_hidden_states.append(hidden_states)
             prompt_tokens.append(tokens)
@@ -238,6 +239,117 @@ def get_activations(
     """
     prompts, labels, model_config = load_prompts(yaml_path)
     return extract_activations(prompts, labels, model_config, max_tokens, seeds=seeds)
+
+
+def extract_hidden_states_for_cot(
+    model: AutoModelForCausalLM,
+    tokenizer: AutoTokenizer,
+    problem_text: str,
+    cot_text: str,
+) -> tuple[np.ndarray, list[str]]:
+    """
+    Extract hidden states for a pre-generated CoT (no generation, just forward pass).
+
+    Args:
+        model: The loaded model
+        tokenizer: The tokenizer
+        problem_text: The problem/prompt text
+        cot_text: Pre-generated chain-of-thought text
+
+    Returns:
+        hidden_states: array of shape (n_layers, n_tokens, d_model)
+        tokens: list of token strings
+    """
+    # Format as chat message with pre-generated assistant response
+    messages = [
+        {"role": "user", "content": problem_text},
+        {"role": "assistant", "content": cot_text}
+    ]
+    formatted = tokenizer.apply_chat_template(messages, tokenize=False)
+
+    inputs = tokenizer(formatted, return_tensors="pt").to(model.device)
+
+    # Forward pass only (no generation)
+    with torch.no_grad():
+        outputs = model(
+            inputs.input_ids,
+            output_hidden_states=True,
+            return_dict=True
+        )
+
+    # hidden_states is tuple of (n_layers+1,) each of shape (batch, seq, hidden)
+    # Skip layer 0 (embeddings)
+    hidden_states = outputs.hidden_states[1:]
+
+    # Stack to (n_layers, n_tokens, d_model)
+    stacked = torch.stack(hidden_states, dim=0).squeeze(1)
+
+    tokens = tokenizer.convert_ids_to_tokens(inputs.input_ids[0])
+
+    return stacked.cpu().float().numpy(), tokens
+
+
+def extract_cot_variant_activations(
+    problem_text: str,
+    cot_variants: list[str],
+    model_config: dict | None = None,
+    max_tokens: int | None = None,
+) -> ActivationData:
+    """
+    Extract activations for multiple CoT variants of the same problem.
+
+    Args:
+        problem_text: The problem/prompt text
+        cot_variants: List of pre-generated CoT text strings
+        model_config: Optional dict with 'name' key for model
+        max_tokens: If set, truncate/pad all sequences to this length
+
+    Returns:
+        ActivationData with shape (1, n_variants, n_layers, n_tokens, d_model)
+        - Single prompt (the problem)
+        - "seeds" dimension repurposed for variants
+    """
+    if model_config is None:
+        model_config = {"name": "Qwen/Qwen2-0.5B-Instruct"}
+
+    model, tokenizer = load_model(model_config["name"])
+
+    all_hidden_states = []
+    all_tokens = []
+
+    for i, cot_text in enumerate(cot_variants):
+        print(f"Processing variant {i+1}/{len(cot_variants)}...")
+        hidden_states, tokens = extract_hidden_states_for_cot(
+            model, tokenizer, problem_text, cot_text
+        )
+        all_hidden_states.append(hidden_states)
+        all_tokens.append(tokens)
+
+    # Determine max sequence length
+    if max_tokens is None:
+        max_tokens = max(h.shape[1] for h in all_hidden_states)
+
+    n_layers = all_hidden_states[0].shape[0]
+    d_model = all_hidden_states[0].shape[2]
+    n_variants = len(cot_variants)
+
+    # Pad/truncate to uniform shape
+    # Shape: (1, n_variants, n_layers, n_tokens, d_model)
+    padded = np.zeros((1, n_variants, n_layers, max_tokens, d_model), dtype=np.float32)
+    padded_tokens = [[]]
+
+    for j, (h, t) in enumerate(zip(all_hidden_states, all_tokens)):
+        seq_len = min(h.shape[1], max_tokens)
+        padded[0, j, :, :seq_len, :] = h[:, :seq_len, :]
+        padded_tokens[0].append(t[:seq_len] + ["<pad>"] * (max_tokens - seq_len))
+
+    return ActivationData(
+        activations=padded,
+        tokens=padded_tokens,
+        prompts=[problem_text],
+        labels=["cot_variants"],
+        seeds=list(range(n_variants)),  # Use variant indices as "seeds"
+    )
 
 
 # For quick testing
