@@ -4,3 +4,6 @@
 [submodule "thought-anchors"]
 	path = thought-anchors
 	url = https://github.com/interp-reasoning/thought-anchors.git
+[submodule "chainscope"]
+	path = chainscope
+	url = https://github.com/jettjaniak/chainscope.git
