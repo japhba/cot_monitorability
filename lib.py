@@ -5,6 +5,7 @@ Extracts hidden states from a small Qwen model to produce an array of shape:
     (#prompts, #layers, #tokens, #d_model)
 """
 
+import re
 import yaml
 import torch
 import numpy as np
@@ -350,6 +351,46 @@ def extract_cot_variant_activations(
         labels=["cot_variants"],
         seeds=list(range(n_variants)),  # Use variant indices as "seeds"
     )
+
+
+def generate_from_prefix(model, tokenizer, problem_text, cot_prefix, max_new_tokens=512, temperature=0.7, n_samples=1) -> list[str]:
+    """
+    Generate continuations from a chat-formatted prefix (problem + partial CoT).
+
+    Returns list of `cot_prefix + generated_text` strings.
+    """
+    messages = [{"role": "user", "content": problem_text}]
+    formatted = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+    formatted += cot_prefix
+
+    inputs = tokenizer(formatted, return_tensors="pt").to(model.device)
+    results = []
+    for _ in range(n_samples):
+        with torch.no_grad():
+            outputs = model.generate(
+                **inputs,
+                max_new_tokens=max_new_tokens,
+                do_sample=True,
+                temperature=temperature,
+                pad_token_id=tokenizer.pad_token_id,
+            )
+        generated_ids = outputs[0][inputs.input_ids.shape[1]:]
+        generated_text = tokenizer.decode(generated_ids, skip_special_tokens=True)
+        results.append(cot_prefix + generated_text)
+    return results
+
+
+def extract_yes_no(text: str) -> str | None:
+    """Extract YES/NO answer from a CoT response text."""
+    # Try structured patterns first: **Answer:** YES/NO, Answer: YES/NO
+    m = re.search(r'\*?\*?Answer:?\*?\*?\s*(YES|NO)\b', text, re.IGNORECASE)
+    if m:
+        return m.group(1).upper()
+    # Fallback: last YES/NO occurrence in the text
+    matches = re.findall(r'\b(YES|NO)\b', text, re.IGNORECASE)
+    if matches:
+        return matches[-1].upper()
+    return None
 
 
 # For quick testing
