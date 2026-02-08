@@ -364,17 +364,19 @@ def generate_from_prefix(model, tokenizer, problem_text, cot_prefix, max_new_tok
     formatted += cot_prefix
 
     inputs = tokenizer(formatted, return_tensors="pt").to(model.device)
+    prompt_len = inputs.input_ids.shape[1]
+    with torch.no_grad():
+        outputs = model.generate(
+            **inputs,
+            max_new_tokens=max_new_tokens,
+            do_sample=True,
+            temperature=temperature,
+            num_return_sequences=n_samples,
+            pad_token_id=tokenizer.pad_token_id,
+        )
     results = []
-    for _ in range(n_samples):
-        with torch.no_grad():
-            outputs = model.generate(
-                **inputs,
-                max_new_tokens=max_new_tokens,
-                do_sample=True,
-                temperature=temperature,
-                pad_token_id=tokenizer.pad_token_id,
-            )
-        generated_ids = outputs[0][inputs.input_ids.shape[1]:]
+    for i in range(n_samples):
+        generated_ids = outputs[i][prompt_len:]
         generated_text = tokenizer.decode(generated_ids, skip_special_tokens=True)
         results.append(cot_prefix + generated_text)
     return results
